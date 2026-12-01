@@ -1,5 +1,6 @@
 // Nonogram solver: exact line propagation (forward/backward DP over block
 // placements, O(1) emptiness tests via prefix sums) to a fixed point, then
+// full single-cell probing at the root (small/medium puzzles), then
 // depth-first search over single cells with incremental dirty-line
 // propagation. Branching picks the most constrained line (fewest unknown
 // cells) and tries FILLED first, matching the planted density of roughly
@@ -36,6 +37,7 @@ const bwdBuf = new Uint8Array((MAXK + 1) * (MAXL + 1));
 const emptyPref = new Int32Array(MAXL + 1);
 const filledPref = new Int32Array(MAXL + 1);
 const canFill = new Uint8Array(MAXL);
+const fillMark = new Int32Array(MAXL + 1);
 
 // --- exact line solver ----------------------------------------------------
 // Returns false on contradiction. `line` holds UNKNOWN/FILLED/EMPTY,
@@ -50,6 +52,11 @@ function solveLine(line: Int8Array, clue: Clue, out: Int8Array): boolean {
   }
   const noEmpty = (a: number, b: number): boolean => emptyPref[b]! - emptyPref[a]! === 0;
   const noFilled = (a: number, b: number): boolean => filledPref[b]! - filledPref[a]! === 0;
+  // The scratch tables are shared across calls: clear the region this call
+  // uses, including the j>=1 column 0 and the j<k column L cells that the
+  // loops below never write (stale values there would fake placements).
+  fwdBuf.fill(0, 0, (k + 1) * stride);
+  bwdBuf.fill(0, 0, (k + 1) * stride);
   // fwd[j][i]: first j blocks fit inside line[0..i).
   for (let i = 0; i <= L; i++) fwdBuf[i] = noFilled(0, i) ? 1 : 0;
   for (let j = 1; j <= k; j++) {
@@ -85,7 +92,9 @@ function solveLine(line: Int8Array, clue: Clue, out: Int8Array): boolean {
       bwdBuf[base + i] = ok;
     }
   }
-  canFill.fill(0, 0, L);
+  // A cell can be filled iff some feasible placement covers it. Mark each
+  // feasible placement's interval in a difference array (O(1) per start).
+  fillMark.fill(0, 0, L + 1);
   for (let j = 0; j < k; j++) {
     const len = clue[j]!;
     const base = j * stride;
@@ -96,9 +105,12 @@ function solveLine(line: Int8Array, clue: Clue, out: Int8Array): boolean {
       const e = s + len;
       const right = j === k - 1 ? !!bwdBuf[k * stride + e] : (e < L && line[e] !== FILLED && !!bwdBuf[(j + 1) * stride + e + 1]);
       if (!right) continue;
-      for (let c = s; c < e; c++) canFill[c] = 1;
+      fillMark[s]!++;
+      fillMark[e]!--;
     }
   }
+  let run = 0;
+  for (let c = 0; c < L; c++) { run += fillMark[c]!; canFill[c] = run > 0 ? 1 : 0; }
   for (let c = 0; c < L; c++) {
     if (line[c] === FILLED) { out[c] = FILLED; continue; }
     let canEmpty = 0;
@@ -166,6 +178,61 @@ function branchCell(p: Puzzle, grid: Int8Array): number {
   return best;
 }
 
+// --- full probing at the root ---------------------------------------------
+// For every unknown cell, try both values with propagation. A value that
+// contradicts is ruled out; the surviving trial assumed the now-proven
+// value, so every cell it settled is forced too and its whole grid is
+// adopted. Cells both trials agree on are forced as well. Only forced
+// cells are ever written, so stopping early (trial budget) stays sound.
+// Passes repeat until one moves nothing.
+function probeFull(p: Puzzle, grid: Int8Array, rowBuf: Int8Array, rowOut: Int8Array, colBuf: Int8Array, colOut: Int8Array, trialBudget: number): string {
+  const { w, h } = p;
+  let trials = 0;
+  for (let pass = 0; pass < 16; pass++) {
+    let changed = false;
+    for (let cell = 0; cell < grid.length; cell++) {
+      if (grid[cell] !== UNKNOWN) continue;
+      if (trials >= trialBudget) return 'stuck';
+      const y0 = (cell / w) | 0;
+      const x0 = cell % w;
+      let gF: Int8Array | null = null;
+      let gE: Int8Array | null = null;
+      let sF = 'stuck';
+      let sE = 'stuck';
+      for (const v of [FILLED, EMPTY]) {
+        const g = grid.slice();
+        g[cell] = v;
+        const dr = new Uint8Array(h);
+        const dc = new Uint8Array(w);
+        dr[y0] = 1;
+        dc[x0] = 1;
+        trials++;
+        const st = propagate(p, g, dr, dc, rowBuf, rowOut, colBuf, colOut);
+        if (v === FILLED) { gF = g; sF = st; } else { gE = g; sE = st; }
+        if (st === 'solved') { grid.set(g); return 'solved'; }
+      }
+      if (sF === 'contradiction' && sE === 'contradiction') return 'contradiction';
+      if (sF === 'contradiction' || sE === 'contradiction') {
+        grid.set(sF === 'contradiction' ? gE! : gF!);
+        changed = true;
+        continue;
+      }
+      let agree = false;
+      for (let i = 0; i < grid.length; i++) {
+        if (grid[i] === UNKNOWN && gF![i] !== UNKNOWN && gF![i] === gE![i]) { grid[i] = gF![i]; agree = true; }
+      }
+      if (agree) {
+        const st = propagate(p, grid, new Uint8Array(h).fill(1), new Uint8Array(w).fill(1), rowBuf, rowOut, colBuf, colOut);
+        if (st === 'contradiction') return 'contradiction';
+        if (st === 'solved') return 'solved';
+        changed = true;
+      }
+    }
+    if (!changed) return 'stuck';
+  }
+  return 'stuck';
+}
+
 function solvePuzzle(p: Puzzle): Int8Array {
   const { w, h } = p;
   const rowBuf = new Int8Array(w);
@@ -202,6 +269,15 @@ function solvePuzzle(p: Puzzle): Int8Array {
   };
 
   const grid = new Int8Array(area);
+  // Root probing first on small/medium puzzles: line solving leaves almost
+  // everything unknown there, but probing collapses it (a 44x43 practice
+  // puzzle goes from ~1900 unknowns to ~150 in a few passes), after which
+  // plain search finishes it. Large puzzles skip probing: a full probe
+  // pass there costs seconds and resolves almost nothing.
+  if (area <= 2500) {
+    propagate(p, grid, new Uint8Array(h).fill(1), new Uint8Array(w).fill(1), rowBuf, rowOut, colBuf, colOut);
+    if (probeFull(p, grid, rowBuf, rowOut, colBuf, colOut, 120000) === 'solved') return grid;
+  }
   const solved = dfs(grid, new Uint8Array(h).fill(1), new Uint8Array(w).fill(1));
   return solved ?? grid;
 }
