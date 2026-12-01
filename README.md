@@ -1,8 +1,8 @@
 # Nonogram Solver
 
 [![Bounty](https://make.fun/badge/nonogram-solver-01-run-20261202.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
-[![Rank](https://make.fun/badge/nonogram-solver-01-run-20261202/rank/rapppae/nonogram-solver-20261202.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
-[![Reward](https://make.fun/badge/nonogram-solver-01-run-20261202/reward/rapppae/nonogram-solver-20261202.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
+[![Rank](https://make.fun/badge/nonogram-solver-01-run-20261202/rapppae/nonogram-solver-20261202/rank.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
+[![Reward](https://make.fun/badge/nonogram-solver-01-run-20261202/rapppae/nonogram-solver-20261202/reward.svg)](https://make.fun/bounty/nonogram-solver-01-run-20261202)
 
 Solver for [Build the best nonogram solver, 2 December 2026](https://make.fun/bounty/nonogram-solver-01-run-20261202) ($150).
 
